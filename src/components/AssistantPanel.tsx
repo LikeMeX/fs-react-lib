@@ -78,6 +78,7 @@ import {
     AssistantMessage,
     AssistantUserMember,
     LearningModeApi,
+    SuggestedAction,
 } from '../types/learningAssistant';
 import { onboardingApi, UserProfileOut } from '../services/onboardingApi';
 import { ASSISTANT_PANEL_WIDTH } from './constants';
@@ -104,11 +105,24 @@ export interface AssistantPanelProps {
     userMember?: AssistantUserMember;
     /** Override entitlement check. */
     canUse?: boolean;
+    /**
+     * Whether this panel collects a Learner profile: Learner onboarding (SkillPass wizard or the
+     * legacy profile chat) and the navbar profile editor. Default true (B2C). B2B hosts set false.
+     * A saved profile is still used to tailor answers either way.
+     */
+    collectLearnerProfile?: boolean;
+    /** @deprecated Use `collectLearnerProfile`. `false` now also skips Learner onboarding. */
+    showLearnerProfile?: boolean;
     /** Called when sending a message; return current player time in seconds (watch only). */
     getVideoTimestamp?: () => number;
     learningPathId?: string | number | null;
     learningPathName?: string | null;
     additionalContext?: Record<string, unknown> | null;
+    /**
+     * Chips for this page, shown for the whole conversation in place of the mode defaults and
+     * the chips the assistant returns. Omit to keep that default behaviour; `[]` hides chips.
+     */
+    suggestedActions?: readonly SuggestedAction[];
 }
 
 function previewTitle(text: string, max = 72): string {
@@ -174,10 +188,13 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     modes,
     userMember,
     canUse,
+    collectLearnerProfile: collectLearnerProfileProp,
+    showLearnerProfile,
     getVideoTimestamp,
     learningPathId,
     learningPathName,
     additionalContext,
+    suggestedActions: pinnedSuggestedActions,
 }) => {
     const { open, setOpen } = useAssistant();
     const compactViewport = useCompactAssistantViewport();
@@ -205,6 +222,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     const [profileDraft, setProfileDraft] = useState<Partial<AssistantUserProfile>>({});
     const [profileStepIdx, setProfileStepIdx] = useState(0);
     const skillpassOn = isSkillpassOnboardingEnabled();
+    const collectLearnerProfile = collectLearnerProfileProp ?? showLearnerProfile ?? true;
     const [fsAiUserId, setFsAiUserId] = useState<string | null>(null);
     const [ensureReady, setEnsureReady] = useState(!skillpassOn);
     const [ensureError, setEnsureError] = useState<string | null>(null);
@@ -225,10 +243,11 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     const hasSavedProfile = hasDisplayableAssistantProfile(effectiveProfile);
 
     const needsSkillpassOnboarding =
-        skillpassOn && ensureReady && !!fsAiUserId && !onboardingComplete && !hasSavedProfile;
+        collectLearnerProfile && skillpassOn && ensureReady && !!fsAiUserId && !onboardingComplete && !hasSavedProfile;
 
     const inSkillpassOnboarding =
-        needsSkillpassOnboarding || (skillpassOn && ensureReady && !!fsAiUserId && profileEditOpen);
+        needsSkillpassOnboarding ||
+        (collectLearnerProfile && skillpassOn && ensureReady && !!fsAiUserId && profileEditOpen);
 
     /** SkillPass needs fs-ai user id from ensure; without host userMember we still allow general chat. */
     const skillpassConversationReady =
@@ -275,6 +294,16 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     });
 
     const { messages, setMessages, suggestedActions, streaming, error: streamError, send, reset } = useAssistantStream();
+
+    /**
+     * Single-mode surfaces get their mode from the host (e.g. during_class -> after_class once a
+     * lesson is finished). The panel is not remounted on that change, so mirror it here. Multi-mode
+     * surfaces are left alone: there the value is the learner's own ModePicker choice.
+     */
+    useEffect(() => {
+        if (!singleMode) return;
+        setSelectedMode((prev) => (prev === initialMode ? prev : initialMode));
+    }, [singleMode, initialMode]);
 
     useEffect(() => {
         setFullPage(readAssistantFullPagePreference());
@@ -357,7 +386,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
         ? onboardingComplete || hasSavedProfile
         : isAssistantUserProfileComplete(userProfile);
     const inLegacyProfileChat =
-        !skillpassOn && profileLoaded && (!profileComplete || profileEditOpen);
+        collectLearnerProfile && !skillpassOn && profileLoaded && (!profileComplete || profileEditOpen);
     const inProfileChat = inLegacyProfileChat;
 
     const canOpenProfileMenu =
@@ -365,6 +394,8 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
         (skillpassOn
             ? ensureReady && !!fsAiUserId && (hasSavedProfile || onboardingComplete)
             : profileComplete);
+    /** Navbar control is hidden — not disabled — while the profile menu cannot be opened. */
+    const showProfileControl = collectLearnerProfile && (profileEditOpen || canOpenProfileMenu);
     const currentProfileStep: ProfileStep | null =
         inProfileChat && profileStepIdx < PROFILE_STEPS.length ? PROFILE_STEPS[profileStepIdx] : null;
 
@@ -817,16 +848,17 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                                 <LuMessageSquarePlus size={20} aria-hidden />
                             </button>
                         </Tooltip>
-                        <Tooltip title={profileEditOpen ? 'กลับไปสนทนา' : 'แก้ไขโปรไฟล์ผู้เรียน'}>
-                            <button
-                                type="button"
-                                aria-label={profileEditOpen ? 'กลับไปสนทนา' : 'แก้ไขโปรไฟล์ผู้เรียน'}
-                                onClick={profileEditOpen ? cancelProfileEdit : openProfileMenu}
-                                disabled={profileEditOpen ? false : !canOpenProfileMenu}
-                                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-white/90 transition hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaryFS-400 disabled:opacity-40">
-                                <LuUserCog size={20} aria-hidden />
-                            </button>
-                        </Tooltip>
+                        {showProfileControl && (
+                            <Tooltip title={profileEditOpen ? 'กลับไปสนทนา' : 'แก้ไขโปรไฟล์ผู้เรียน'}>
+                                <button
+                                    type="button"
+                                    aria-label={profileEditOpen ? 'กลับไปสนทนา' : 'แก้ไขโปรไฟล์ผู้เรียน'}
+                                    onClick={profileEditOpen ? cancelProfileEdit : openProfileMenu}
+                                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-white/90 transition hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primaryFS-400">
+                                    <LuUserCog size={20} aria-hidden />
+                                </button>
+                            </Tooltip>
+                        )}
                         <Tooltip title={fullPage ? 'โหมดแผงข้าง' : 'โหมดเต็มหน้าจอ'}>
                             <button
                                 type="button"
@@ -905,6 +937,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                                 <SuggestedActions
                                     mode={apiMode}
                                     actions={suggestedActions}
+                                    pinned={pinnedSuggestedActions}
                                     disabled={streaming || !chatInputReady || isCreatingConversation}
                                     onSelect={(message, actionIntent) => {
                                         void handleSend(message, actionIntent);

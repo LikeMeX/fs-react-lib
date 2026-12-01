@@ -6,7 +6,40 @@ export interface CreateFsAiProxyHandlerOptions {
     upstreamUrl?: string;
     /** Server-only API key. Defaults to env FS_AI_X_API_KEY / FS_AI_API_KEY. */
     apiKey?: string;
+    /**
+     * Channel every request through this host belongs to. FS AI only recommends courses from that
+     * Channel's catalog. Omit on hosts that serve both Channels and pass it per request instead.
+     */
+    channel?: AssistantChannel;
 }
+
+/** The audience a session belongs to. See CONTEXT.md in fs-learn-app ("Channel"). */
+export type AssistantChannel = 'b2c' | 'b2b';
+
+/**
+ * Upstream header carrying the Channel. Only this proxy sets it: a browser-supplied value is
+ * never forwarded, so the Channel is always the server's decision.
+ */
+export const FS_AI_CHANNEL_HEADER = 'X-FS-Channel';
+
+/**
+ * Upstream header naming the Organization (business) of a B2B session, so FS AI keeps to that
+ * Organization's catalog. Only this proxy sets it, and only alongside the `b2b` Channel: a
+ * browser-supplied value is never forwarded.
+ */
+export const FS_AI_ORGANIZATION_HEADER = 'X-FS-Organization';
+
+export interface FsAiProxyRequestContext {
+    /** Channel decided server-side for this request; wins over the host-level `channel`. */
+    channel?: AssistantChannel;
+    /**
+     * Business id the host's server-side gate resolved for this B2B request. Sent upstream only
+     * when the Channel is `b2b` and the id is a positive integer; otherwise left out.
+     */
+    businessId?: string | number;
+}
+
+const POSITIVE_INTEGER = /^[1-9][0-9]*$/;
 
 function readBody(req: NextApiRequest): Promise<Buffer | undefined> {
     const method = req.method || 'GET';
@@ -39,7 +72,7 @@ function buildUpstreamQuery(req: NextApiRequest): string {
 }
 
 export function createFsAiProxyHandler(opts: CreateFsAiProxyHandlerOptions = {}) {
-    return async function handler(req: NextApiRequest, res: NextApiResponse) {
+    return async function handler(req: NextApiRequest, res: NextApiResponse, ctx: FsAiProxyRequestContext = {}) {
         if (req.method === 'OPTIONS') {
             res.status(204).end();
             return;
@@ -85,6 +118,14 @@ export function createFsAiProxyHandler(opts: CreateFsAiProxyHandlerOptions = {})
         const auth = req.headers.authorization;
         if (typeof auth === 'string' && auth.length) {
             headers.Authorization = auth;
+        }
+        const channel = ctx.channel ?? opts.channel;
+        if (channel) {
+            headers[FS_AI_CHANNEL_HEADER] = channel;
+        }
+        const businessId = ctx.businessId === undefined ? '' : String(ctx.businessId).trim();
+        if (channel === 'b2b' && POSITIVE_INTEGER.test(businessId)) {
+            headers[FS_AI_ORGANIZATION_HEADER] = businessId;
         }
         const ct = req.headers['content-type'];
         if (typeof ct === 'string') {
